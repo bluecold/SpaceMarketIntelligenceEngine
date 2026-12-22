@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -7,6 +8,8 @@ from email.utils import parsedate_to_datetime
 from typing import List, Optional
 import httpx
 from pydantic import BaseModel
+
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +25,23 @@ class NewsItemData(BaseModel):
 
 class BaseNewsProvider(ABC):
     @abstractmethod
-    async def fetch_news(self, query: str, ticker: str, max_results: int = 15) -> List[NewsItemData]:
+    async def fetch_news(
+        self, query: str, ticker: str, max_results: int = 15, lookback_days: Optional[int] = None
+    ) -> List[NewsItemData]:
         pass
+
+
+RETRY_STATUSES = {429, 503}
+MAX_RETRY_WAIT_SECONDS = 60.0
+
+
+def _retry_wait(resp, default: float) -> float:
+    """Seconds to wait before a retry: the server's Retry-After when it is longer, within a cap."""
+    try:
+        asked = float((getattr(resp, "headers", None) or {}).get("Retry-After") or 0)
+    except (TypeError, ValueError):  # HTTP-date form: keep our own delay
+        asked = 0.0
+    return min(max(default, asked), MAX_RETRY_WAIT_SECONDS)
 
 
 class GoogleRSSNewsProvider(BaseNewsProvider):
@@ -32,8 +50,12 @@ class GoogleRSSNewsProvider(BaseNewsProvider):
     """
     BASE_URL = "https://news.google.com/rss/search"
 
-    async def fetch_news(self, query: str, ticker: str, max_results: int = 15) -> List[NewsItemData]:
-        encoded_q = urllib.parse.quote(f"{query} stock OR space")
+    async def fetch_news(
+        self, query: str, ticker: str, max_results: int = 15, lookback_days: Optional[int] = None
+    ) -> List[NewsItemData]:
+        # Results come sorted by relevance, so without `when:` the first page can be months old
+        window = f" when:{lookback_days}d" if lookback_days else ""
+        encoded_q = urllib.parse.quote(f"{query}{window} stock OR space")
         rss_url = f"{self.BASE_URL}?q={encoded_q}&hl=en-US&gl=US&ceid=US:en"
 
         news_items = []
@@ -41,6 +63,13 @@ class GoogleRSSNewsProvider(BaseNewsProvider):
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                 headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
                 resp = await client.get(rss_url, headers=headers)
+                for delay in settings.NEWS_RETRY_DELAYS_SECONDS:
+                    if resp.status_code not in RETRY_STATUSES:
+                        break
+                    wait = _retry_wait(resp, delay)
+                    logger.warning(f"Google RSS returned {resp.status_code} for {ticker}; retrying in {wait:.0f}s")
+                    await asyncio.sleep(wait)
+                    resp = await client.get(rss_url, headers=headers)
                 if resp.status_code != 200:
                     err_msg = f"Google RSS news fetch returned status {resp.status_code} for query {query}"
                     logger.warning(err_msg)
@@ -90,7 +119,9 @@ class GoogleRSSNewsProvider(BaseNewsProvider):
 
 
 class MockNewsProvider(BaseNewsProvider):
-    async def fetch_news(self, query: str, ticker: str, max_results: int = 15) -> List[NewsItemData]:
+    async def fetch_news(
+        self, query: str, ticker: str, max_results: int = 15, lookback_days: Optional[int] = None
+    ) -> List[NewsItemData]:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         return [
             NewsItemData(

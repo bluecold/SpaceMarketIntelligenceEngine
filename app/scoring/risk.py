@@ -2,6 +2,8 @@ from typing import Dict, Any, Optional
 import pandas as pd
 import numpy as np
 
+from app.config import settings
+
 
 def calculate_risk_score(
     indicators: Dict[str, Any],
@@ -57,3 +59,24 @@ def calculate_risk_score(
                 safety_score -= 15.0
 
     return round(float(np.clip(safety_score, 0.0, 100.0)), 1)
+
+
+def calculate_volatility_percentile(
+    raw_df: Optional[pd.DataFrame],
+    at_index: Optional[int] = None
+) -> Optional[float]:
+    """
+    Where the ticker's current 30-day volatility sits inside its own past year (0 to 100, 100 = its most volatile).
+
+    Drives the HIGH RISK modifier. The absolute risk score answers "is this stock risky?" (nearly always yes in
+    this sector); this one answers "is it riskier than usual for this stock?". None until there are
+    HIGH_RISK_MIN_HISTORY readings. Supports `at_index` for backtest parity without lookahead.
+    """
+    if raw_df is None or "Close" not in raw_df:
+        return None
+    close = (raw_df.iloc[: at_index + 1] if at_index is not None else raw_df)["Close"].tail(252)
+    # 29 returns = the 30 closes calculate_risk_score uses for its volatility component
+    vol = close.pct_change().rolling(29).std().dropna()
+    if len(vol) < settings.HIGH_RISK_MIN_HISTORY:
+        return None
+    return round(float((vol <= vol.iloc[-1]).mean() * 100.0), 1)

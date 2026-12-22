@@ -9,9 +9,10 @@ from app.database.models import (
     TickerModel, SocialPostModel, NewsItemModel,
     MarketSnapshotModel, SSISnapshotModel, JobRunModel,
     PredictionMarketModel, PredictionMarketSnapshotModel, DivergenceModel,
-    AlertModel, DailyBarModel, SecFilingModel, SourceCheckModel, SocialShadowDailyModel
+    AlertModel, DailyBarModel, SecFilingModel, SourceCheckModel, SocialShadowDailyModel,
+    LaunchModel, LaunchChangeModel
 )
-from app.config import INITIAL_TICKERS, DEFAULT_EVENT_COMPANY_MAPPINGS
+from app.config import INITIAL_TICKERS, DEFAULT_EVENT_COMPANY_MAPPINGS, settings
 from app.collectors.base import PredictionMarketData
 
 
@@ -181,6 +182,19 @@ def save_news_items(db: Session, news_data: List[Dict[str, Any]]) -> int:
             new_count += 1
     db.commit()
     return new_count
+
+
+def get_stored_news_by_url(db: Session, ticker: str, urls: List[str]) -> Dict[str, NewsItemModel]:
+    """Already stored news items of a ticker among `urls`, keyed by url (so they are not classified again)."""
+    if not urls:
+        return {}
+    rows = (
+        db.query(NewsItemModel)
+        .filter(NewsItemModel.ticker == ticker.upper())
+        .filter(NewsItemModel.url.in_(urls))
+        .all()
+    )
+    return {n.url: n for n in rows}
 
 
 def get_recent_news_items(db: Session, ticker: str, days: int = 3) -> List[NewsItemModel]:
@@ -800,6 +814,7 @@ def save_ssi_snapshot(db: Session, data: Dict[str, Any], commit: bool = True) ->
         mention_volume_ratio=data.get("mention_volume_ratio"),
         social_coverage_complete=data.get("social_coverage_complete"),
         next_earnings_date=data.get("next_earnings_date"),
+        volatility_percentile=data.get("volatility_percentile"),
         news_count=data.get("news_count"),
         prediction_count=data.get("prediction_count"),
         data_source=data.get("data_source", "LIVE"),
@@ -1157,6 +1172,64 @@ def get_source_check(db: Session, source: str, ticker: str) -> Optional[SourceCh
     return db.query(SourceCheckModel).filter(
         SourceCheckModel.source == source, SourceCheckModel.ticker == ticker.upper()
     ).first()
+
+
+# --- Launch calendar (informational only, never scored) ---------------------------------------------------
+
+def get_last_launch_fetch(db: Session) -> Optional[datetime]:
+    return db.query(func.max(LaunchModel.last_seen)).scalar()
+
+
+def save_launches(db: Session, launches: List[Any], now: Optional[datetime] = None) -> List[LaunchChangeModel]:
+    """Upsert the fetched launches and record what changed since the previous fetch. Returns the changes."""
+    from app.collectors.launch_provider import slip_days
+    now = now or utc_now()
+    ids = {x.launch_id for x in launches}
+    stored = {(r.ticker, r.launch_id): r for r in db.query(LaunchModel).filter(LaunchModel.launch_id.in_(ids)).all()}
+    changes = []
+    for x in launches:
+        row = stored.get((x.ticker, x.launch_id))
+        if row is None:
+            row = LaunchModel(ticker=x.ticker, launch_id=x.launch_id, first_seen=now)
+            db.add(row)
+            stored[(x.ticker, x.launch_id)] = row
+        elif (row.net, row.net_precision, row.status) != (x.net, x.net_precision, x.status):
+            change = LaunchChangeModel(
+                ticker=x.ticker, launch_id=x.launch_id, name=x.name, old_net=row.net, new_net=x.net,
+                old_precision=row.net_precision, new_precision=x.net_precision,
+                old_status=row.status, new_status=x.status,
+                slip_days=slip_days(row.net, x.net, x.net_precision), detected_at=now
+            )
+            db.add(change)
+            changes.append(change)
+        for f in ("name", "provider", "vehicle", "status", "net", "net_precision"):
+            setattr(row, f, getattr(x, f))
+        row.last_seen = now
+    db.commit()
+    return changes
+
+
+def get_upcoming_launches(db: Session, ticker: str, now: Optional[datetime] = None) -> List[LaunchModel]:
+    """Launches still ahead, soonest first, leaving out rows no recent fetch has confirmed (LAUNCH_STALE_HOURS)."""
+    now = now or utc_now()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = (
+        db.query(LaunchModel)
+        .filter(LaunchModel.ticker == ticker.upper(), LaunchModel.net >= day_start,
+                LaunchModel.last_seen >= now - timedelta(hours=settings.LAUNCH_STALE_HOURS))
+        .order_by(LaunchModel.net).all()
+    )
+    # A date without a time is stored at 00:00, so it stays valid for its whole day
+    return [r for r in rows if r.net >= now or r.net_precision == "Day"]
+
+
+def get_recent_launch_slips(db: Session, ticker: str, days: float, now: Optional[datetime] = None) -> List[LaunchChangeModel]:
+    return (
+        db.query(LaunchChangeModel)
+        .filter(LaunchChangeModel.ticker == ticker.upper(), LaunchChangeModel.slip_days.isnot(None),
+                LaunchChangeModel.detected_at >= (now or utc_now()) - timedelta(days=days))
+        .order_by(desc(LaunchChangeModel.detected_at)).all()
+    )
 
 
 # --- Shadow social source (measured only, never scored) ---------------------------------------------------

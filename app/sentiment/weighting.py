@@ -351,8 +351,17 @@ FINANCIAL_CRASH_PATTERNS = [
     r"\b(?:stock|shares?|market|price|valuation|equity)\s+(?:[a-z0-9'-]+\s+){0,2}crash(?:es|ed|ing)?\b",
     r"\bcrash(?:es|ed)?\s+(?:after\s+earnings|post-earnings|following\s+earnings|in\s+trading|on\s+results|on\s+guidance)\b",
     r"\b(?:crashed|crashing)\s+(?:\d+%\s+|over\s+\d+%\s+|more\s+than\s+\d+%\s+)?(?:after|following|on|today|yesterday|this\s+week)\b",
-    r"\bcrash(?:es|ed)?\s+\d+%\b"
+    r"\bcrash(?:es|ed)?\s+\d+%\b",
+    # Investor stance about "the crash": "Why I Remain Bullish Despite The Crash" (v2.2.6)
+    r"\b(?:bullish|bearish|buy|buying|upgrad(?:e|ed|ing)|downgrad(?:e|ed|ing))\b.{0,60}\b(?:after|despite|following|since|on)\s+(?:the|this|its)\s+crash\b"
 ]
+
+# A bare "crash" is a launch failure only when the text names a vehicle or a flight; otherwise it is the share price
+CRASH_CONTEXT_EXTRA_TERMS = {
+    "spaceship", "spaceshiptwo", "spaceplane", "aircraft", "plane", "jet", "helicopter", "drone", "lander",
+    "test flight", "flight", "pilot", "pilots", "crew", "launch", "landing", "engine", "prototype",
+    "ocean", "debris", "crash site", "faa", "ntsb"
+}
 
 ANALYST_HOLD_PATTERNS = [
     r"\b(?:analysts?|firm|wall\s+street|brokerage)\s+(?:keeps?|maintains?|reiterates?|initiates?|has)\s+(?:a\s+)?hold\b",
@@ -667,6 +676,12 @@ def detect_catalysts(
             # Guard against financial stock crashes (e.g. "stock crash after earnings")
             if category == "LAUNCH_FAILURE" and kw in ("crash", "crashed"):
                 if any(re.search(p, clean_text) for p in FINANCIAL_CRASH_PATTERNS):
+                    continue
+                context_text = clean_text
+                for noise in COMPANY_NAME_CONTEXT_NOISE:
+                    context_text = re.sub(noise, " ", context_text)
+                context_terms = AEROSPACE_CONTEXT_TERMS | CRASH_CONTEXT_EXTRA_TERMS
+                if not any(re.search(rf"\b{re.escape(term)}\b", context_text) for term in context_terms):
                     continue
 
             # Guard against analyst equity hold ratings (e.g. "analysts keep hold rating")

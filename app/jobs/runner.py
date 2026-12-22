@@ -8,7 +8,7 @@ from app.config import settings, INITIAL_TICKERS, x_collection_off
 from app.database.connection import SessionLocal, init_db
 from app.database.repository import (
     ensure_tickers_seeded, save_social_posts, get_recent_social_posts,
-    save_news_items, get_recent_news_items,
+    save_news_items, get_recent_news_items, get_stored_news_by_url,
     save_prediction_markets, get_recent_prediction_markets,
     get_stale_active_prediction_markets, update_prediction_market_status,
     save_divergences, save_alerts, save_market_snapshot, get_latest_market_snapshot, save_daily_bars,
@@ -38,7 +38,7 @@ from app.scoring.social import (
 )
 from app.scoring.prediction import calculate_prediction_market_score
 from app.scoring.momentum import calculate_momentum_score
-from app.scoring.risk import calculate_risk_score
+from app.scoring.risk import calculate_risk_score, calculate_volatility_percentile
 from app.scoring.fundamentals import calculate_fundamental_score, get_fundamental_runway_info
 from app.scoring.smi import calculate_smi
 from app.scoring.signal import generate_signal_and_explanation
@@ -252,23 +252,31 @@ async def ingest_news_for_ticker(
         sentiment_classifier = get_sentiment_classifier()
 
     ticker = ticker_config.symbol
-    news_items = await news_provider.fetch_news(query=f"{ticker} {ticker_config.name}", ticker=ticker, max_results=20)
+    news_items = await news_provider.fetch_news(
+        query=f"{ticker} {ticker_config.name}", ticker=ticker,
+        max_results=settings.NEWS_MAX_RESULTS, lookback_days=settings.NEWS_LOOKBACK_DAYS
+    )
     processed_news = []
     catalysts_found = []
     now_utc = utc_now()
 
-    news_texts = [f"{n.title}. {n.summary}" for n in news_items]
-    news_sentiments = sentiment_classifier.analyze_batch(news_texts) if news_texts else []
+    # Stored rows are never overwritten, so only unseen articles go through the (slow) sentiment model
+    stored = get_stored_news_by_url(db, ticker, [n.url for n in news_items])
+    unseen_texts = {n.url: f"{n.title}. {n.summary}" for n in news_items if n.url not in stored}
+    unseen_sentiments = dict(zip(
+        unseen_texts, sentiment_classifier.analyze_batch(list(unseen_texts.values())) if unseen_texts else []
+    ))
 
-    for n, text_content, sent_res in zip(news_items, news_texts, news_sentiments):
+    for n in news_items:
+        text_content = f"{n.title}. {n.summary}"
         rel_score = calculate_relevance_score(text_content, ticker, ticker_config.aliases)
         news_cats = detect_catalysts(text_content, ticker=ticker)
 
-        # Recency Gate (P1.5 audit fix): Only recent articles (<= 3 days) generate active alerts
+        # Recency Gate (P1.5 audit fix): Only recent articles (<= NEWS_LOOKBACK_DAYS) generate active alerts
         is_recent_news = True
         if n.published_at:
             pub_dt = n.published_at.replace(tzinfo=None) if n.published_at.tzinfo is not None else n.published_at
-            is_recent_news = (now_utc - pub_dt).total_seconds() <= (3 * 86400)
+            is_recent_news = (now_utc - pub_dt).total_seconds() <= (settings.NEWS_LOOKBACK_DAYS * 86400)
 
         if rel_score >= 0.30 and is_recent_news:
             for c in news_cats:
@@ -278,9 +286,14 @@ async def ingest_news_for_ticker(
         cat_type = top_cat["category"] if top_cat else None
         cat_dir = top_cat["direction"] if top_cat else None
         cat_imp = top_cat["importance"] if top_cat else "MEDIUM"
-        sent_score, sent_label, sent_conf = reconcile_sentiment_with_catalyst(
-            sent_res.score, sent_res.label, sent_res.confidence, top_cat
-        )
+        known = stored.get(n.url)
+        if known is not None:
+            sent_score, sent_label, sent_conf = known.sentiment_score, known.sentiment_label, known.sentiment_confidence
+        else:
+            sent_res = unseen_sentiments[n.url]
+            sent_score, sent_label, sent_conf = reconcile_sentiment_with_catalyst(
+                sent_res.score, sent_res.label, sent_res.confidence, top_cat
+            )
 
         processed_news.append({
             "ticker": ticker,
@@ -359,6 +372,49 @@ async def ingest_market_for_ticker(
 
 # Centralized Mutex Lock preventing concurrent pipeline execution races
 PIPELINE_LOCK = asyncio.Lock()
+
+
+async def ingest_launch_calendar(db, provider=None, force: bool = False) -> Dict[str, Any]:
+    """Refresh the launch calendar and record date changes. Informational: the caller isolates any failure."""
+    from app.collectors.launch_provider import LaunchLibraryProvider
+    from app.database.repository import get_last_launch_fetch, save_launches
+
+    if not getattr(settings, "LAUNCH_CALENDAR_ENABLED", True):
+        return {"status": "skipped", "reason": "LAUNCH_CALENDAR_ENABLED is False"}
+    last = get_last_launch_fetch(db)
+    if not force and last is not None and utc_now() - last < timedelta(minutes=settings.LAUNCH_FETCH_INTERVAL_MINUTES):
+        return {"status": "skipped", "reason": f"calendar already refreshed at {last.isoformat()}Z"}
+    launches = await (provider or LaunchLibraryProvider()).fetch_launches()
+    changes = save_launches(db, launches)
+    return {"status": "ok", "launches": len(launches), "changes": len(changes)}
+
+
+def launch_context_for_ticker(db, ticker: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Next dated launch inside LAUNCH_WARNING_DAYS and recent slips, for the signal explanation."""
+    from app.collectors.launch_provider import CONFIRMED_STATUSES, DATED_PRECISIONS
+    from app.database.repository import get_recent_launch_slips, get_upcoming_launches
+
+    if not getattr(settings, "LAUNCH_CALENDAR_ENABLED", True):
+        return {}
+    now = now or utc_now()
+    et = ZoneInfo("America/New_York")
+    today = now.replace(tzinfo=timezone.utc).astimezone(et).date()
+    upcoming = None
+    for r in get_upcoming_launches(db, ticker, now=now):
+        if r.status not in CONFIRMED_STATUSES or r.net_precision not in DATED_PRECISIONS:
+            continue
+        # A date without a time has no timezone to convert
+        day = r.net.date() if r.net_precision == "Day" else r.net.replace(tzinfo=timezone.utc).astimezone(et).date()
+        days = max(0, (day - today).days)
+        if days <= settings.LAUNCH_WARNING_DAYS:
+            when = r.net.strftime("%Y-%m-%d") + ("" if r.net_precision == "Day" else r.net.strftime(" %H:%M UTC"))
+            upcoming = {"name": r.name, "status": r.status, "days": days, "when": when}
+        break
+    slips = [
+        {"name": c.name, "slip_days": c.slip_days, "old": c.old_net.date().isoformat(), "new": c.new_net.date().isoformat()}
+        for c in get_recent_launch_slips(db, ticker, days=settings.LAUNCH_SLIP_NOTICE_DAYS, now=now)
+    ]
+    return {"upcoming": upcoming, "slips": slips}
 
 
 def get_social_shadow_provider():
@@ -498,6 +554,15 @@ async def _run_full_pipeline_internal(existing_job_id: Optional[int] = None) -> 
                 logger.info(f"Shadow social source: {shadow['status']} {shadow['tickers']}")
         except Exception as e:
             logger.warning(f"Shadow social source failed (ignored): {e}")
+
+        # Step 0c: launch calendar (Launch Library 2). Informational only: a failure never affects the run.
+        try:
+            cal = await ingest_launch_calendar(db)
+            if cal["status"] != "skipped":
+                logger.info(f"Launch calendar: {cal['launches']} launches, {cal['changes']} change(s)")
+        except Exception as e:
+            db.rollback()
+            logger.warning(f"Launch calendar failed (ignored): {e}")
             
         update_job_heartbeat(db, job_id)
 
@@ -635,12 +700,13 @@ async def _run_full_pipeline_internal(existing_job_id: Optional[int] = None) -> 
             social_res = apply_social_baseline(social_res, social_baseline, coverage_complete=social_coverage_complete)
             social_score = social_res["social_score"]
 
-            recent_news = get_recent_news_items(db, ticker, days=3)
+            recent_news = get_recent_news_items(db, ticker, days=settings.NEWS_LOOKBACK_DAYS)
             news_res = calculate_news_score(recent_news, analysis_timestamp=now_eval)
             news_score = news_res.get("news_score") if isinstance(news_res, dict) else news_res
 
             momentum_score = calculate_momentum_score(indicators, raw_df=raw_market_df)
             risk_score = calculate_risk_score(indicators, raw_df=raw_market_df)
+            volatility_percentile = calculate_volatility_percentile(raw_market_df)
             tech_score_raw = indicators.get("technical_score")
 
             # Extract fundamental data (Cash runway, solvency, growth, margins)
@@ -676,6 +742,13 @@ async def _run_full_pipeline_internal(existing_job_id: Optional[int] = None) -> 
                     days_to_earnings = (date.fromisoformat(next_earnings_date) - today_et).days
             except Exception as e:
                 logger.warning(f"Could not resolve earnings date for {ticker}: {e}")
+
+            # Launch calendar context: informational, same rule as earnings
+            launch_context = {}
+            try:
+                launch_context = launch_context_for_ticker(db, ticker)
+            except Exception as e:
+                logger.warning(f"Could not read the launch calendar for {ticker}: {e}")
 
             # Extract 1d price return from indicators or raw OHLCV DataFrame
             price_change_1d = indicators.get("price_change_1d")
@@ -775,7 +848,10 @@ async def _run_full_pipeline_internal(existing_job_id: Optional[int] = None) -> 
                 momentum_score=momentum_score,
                 is_mom_comparable_1d=smi_dict.get("is_mom_comparable_1d", True),
                 days_to_earnings=days_to_earnings,
-                recent_filings=recent_filings
+                recent_filings=recent_filings,
+                active_pillars=smi_dict.get("active_pillars"),
+                launch_context=launch_context,
+                volatility_percentile=volatility_percentile
             )
 
             # --- STEP 6: DETERMINE DATA PROVENANCE & SAVE STATEFUL DATA ---
@@ -860,6 +936,7 @@ async def _run_full_pipeline_internal(existing_job_id: Optional[int] = None) -> 
                 "momentum_score": momentum_score,
                 "fundamental_score": fundamental_score,
                 "risk_score": risk_score,
+                "volatility_percentile": volatility_percentile,
                 "technical_score": tech_score_raw,
                 "ssi": social_score,  # Pure Social
                 "smi": smi_dict["smi"],  # Integrated Space Market Intelligence Index

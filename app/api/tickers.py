@@ -28,7 +28,7 @@ def get_ticker_detail(
     ssi_snap = get_latest_ssi_snapshot(db, ticker_sym)
     mkt_snap = get_latest_market_snapshot(db, ticker_sym)
     posts = get_recent_social_posts(db, ticker_sym, hours=settings.SOCIAL_LOOKBACK_HOURS)
-    news_items = get_recent_news_items(db, ticker_sym, days=3)
+    news_items = get_recent_news_items(db, ticker_sym, days=settings.NEWS_LOOKBACK_DAYS)
     markets = get_recent_prediction_markets(db, ticker_sym, direct_only=True)
     divergences = get_active_divergences(db, ticker_sym, hours=48)
     # Same pass as the SSI: every post is tagged counted/excluded with its weight, so the feed matches the score

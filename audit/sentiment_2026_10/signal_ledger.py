@@ -42,7 +42,7 @@ BANDS = ["STRONG AVOID", "AVOID", "CAUTION", "HOLD", "WATCH", "BUY", "STRONG BUY
 BAND_RANK = {b: i for i, b in enumerate(BANDS)}
 # Gates that cap the band, plus modifiers that only inform. EARNINGS IN nD is grouped as EARNINGS.
 MODIFIERS = ["CATALYST RISK", "HIGH RISK", "DILUTION RISK", "CONFLICTING SOURCES", "LOW DATA QUALITY",
-             "OVEREXTENDED", "NO MKT DATA", "EARNINGS", "SEC OFFERING"]
+             "OVEREXTENDED", "NO MKT DATA", "EARNINGS", "SEC OFFERING", "NO SENTIMENT", "LAUNCH"]
 MIN_BAND_DATES_FOR_CI = 10
 
 
@@ -75,7 +75,7 @@ def parse_modifiers(raw) -> set:
     for m in (raw or "").split("|"):
         m = m.strip()
         if m:
-            out.add("EARNINGS" if m.startswith("EARNINGS") else m)
+            out.add(next((g for g in ("EARNINGS", "LAUNCH") if m.startswith(g)), m))
     return out
 
 

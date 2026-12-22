@@ -19,12 +19,18 @@ class TickerConfig(BaseModel):
     x_search_terms: Optional[str] = None
     # SEC registrant (10-digit CIK). None = resolved from the SEC ticker map on each run (cached 24h)
     sec_cik: Optional[str] = None
+    # Launch calendar matching (app/collectors/launch_provider.py): launches of this provider, optionally only on
+    # some vehicles, or launches whose name carries one of the payload terms
+    launch_provider: Optional[str] = None
+    launch_vehicles: List[str] = []
+    launch_payload_terms: List[str] = []
 
 
 # Core initial space stocks specified for SMIE v2.0
 INITIAL_TICKERS = [
     TickerConfig(
         symbol="ASTS",
+        launch_payload_terms=["BlueBird", "BlueWalker", "SpaceMobile"],
         name="AST SpaceMobile",
         narrative_entity="AST SpaceMobile",
         aliases=["$ASTS", "AST SpaceMobile", "ASTSpaceMobile", "ASTS_SpaceMobile", "BlueBird"],
@@ -37,6 +43,7 @@ INITIAL_TICKERS = [
     ),
     TickerConfig(
         symbol="RKLB",
+        launch_provider="Rocket Lab",
         name="Rocket Lab",
         narrative_entity="Rocket Lab",
         aliases=["$RKLB", "Rocket Lab", "RocketLab", "Neutron rocket", "Electron rocket"],
@@ -49,6 +56,7 @@ INITIAL_TICKERS = [
     ),
     TickerConfig(
         symbol="SATL",
+        launch_payload_terms=["Satellogic", "NewSat"],
         name="Satellogic",
         narrative_entity="Satellogic",
         aliases=["$SATL", "Satellogic", "Aleph-1"],
@@ -61,6 +69,7 @@ INITIAL_TICKERS = [
     ),
     TickerConfig(
         symbol="SPCE",
+        launch_provider="Virgin Galactic",
         name="Virgin Galactic",
         narrative_entity="Virgin Galactic",
         aliases=["$SPCE", "Virgin Galactic", "VirginGalactic", "VSS Unity", "Delta Class"],
@@ -73,6 +82,8 @@ INITIAL_TICKERS = [
     ),
     TickerConfig(
         symbol="SPCX",
+        launch_provider="SpaceX",
+        launch_vehicles=["Starship"],  # Falcon flies several times a week: routine, not a calendar event
         name="SpaceX",
         narrative_entity="SpaceX",
         aliases=["$SPCX", "SpaceX", "Space X", "Starship", "Starlink"],
@@ -125,7 +136,7 @@ DEFAULT_EVENT_COMPANY_MAPPINGS: Dict[str, Dict[str, float]] = {
 class Settings(BaseSettings):
     APP_NAME: str = "Space Market Intelligence Engine"
     APP_VERSION: str = "2.2.0"
-    RULES_VERSION: str = "2.2.5"  # 2.2.5 = SEC OFFERING gate (an EDGAR offering prospectus caps BUY at WATCH for SEC_FILING_ALERT_DAYS; the SMI is unchanged). 2.2.4 = REGULATORY_APPROVAL catalyst (FCC approvals/denials), price recaps without a percentage (session, pre-market, "what's going on"). Stored per snapshot: 2.2.0 = opinion-only SSI + baseline, FinTwitBERT, mirrored bands, v2.2 weights; 2.2.1 = opinion-only deduped news, PMS without sector-only proxies or range buckets; 2.2.2 = paginated X collection (SSI windows no longer ~20 tweets), price-recap headlines excluded from news polarity; 2.2.3 = more CAPITAL_RAISE wording (stock offering, debt-for-equity), informational EARNINGS modifier
+    RULES_VERSION: str = "2.2.7"  # 2.2.7 = HIGH RISK modifier relative to the ticker's own volatility history (SMI and bands unchanged). 2.2.6 = news search bounded to NEWS_LOOKBACK_DAYS (was the first 20 results of any age), "crash" is a launch failure only with a vehicle in the headline, informational NO SENTIMENT modifier. 2.2.5 = SEC OFFERING gate (an EDGAR offering prospectus caps BUY at WATCH for SEC_FILING_ALERT_DAYS; the SMI is unchanged). 2.2.4 = REGULATORY_APPROVAL catalyst (FCC approvals/denials), price recaps without a percentage (session, pre-market, "what's going on"). Stored per snapshot: 2.2.0 = opinion-only SSI + baseline, FinTwitBERT, mirrored bands, v2.2 weights; 2.2.1 = opinion-only deduped news, PMS without sector-only proxies or range buckets; 2.2.2 = paginated X collection (SSI windows no longer ~20 tweets), price-recap headlines excluded from news polarity; 2.2.3 = more CAPITAL_RAISE wording (stock offering, debt-for-equity), informational EARNINGS modifier
     ENVIRONMENT: str = "development"  # "development", "testing", "production"
     DEBUG: bool = True
     DATABASE_URL: str = "sqlite:///./data/space_sentiment.db"
@@ -167,6 +178,11 @@ class Settings(BaseSettings):
     SOCIAL_ALLOWED_LANGUAGES: List[str] = ["en"]
     SOCIAL_EXCLUDE_SPAM: bool = True  # Drop stock-promo bot posts (group invites, paid signals, hashtag campaigns)
     NEWS_MIN_RELEVANCE: float = 0.40
+    # Google News orders results by relevance, not date: until 2.2.6 the first 20 of an unbounded search mixed in
+    # months-old articles for SATL/SPCE and dropped most of the last 3 days for ASTS/SPCX
+    NEWS_LOOKBACK_DAYS: int = 3    # Search window, scoring window and catalyst alert window
+    NEWS_MAX_RESULTS: int = 100    # Google News RSS returns at most 100 items per search
+    NEWS_RETRY_DELAYS_SECONDS: List[float] = [5.0, 20.0]  # Waits before each retry after HTTP 429/503 (about 3% of fetches)
     NEWS_HALF_LIFE_HOURS: float = 12.0  # News recency decay; 24h kept a rally's headlines dominant for 2-3 sessions after it ended
     NEWS_EXCLUDE_PRICE_RECAPS: bool = True  # "Stock Falls 6%"-style headlines without a catalyst carry no direction (18% of Oct-2026 headlines)
     NEWS_MIN_OPINION_EVIDENCE: float = 2.0  # Recency x importance weight (~2 fresh opinionated headlines) for a full-strength news score
@@ -205,6 +221,17 @@ class Settings(BaseSettings):
     # Phase 2 (2.2.5): an OFFERING filing (424B prospectus) inside SEC_FILING_ALERT_DAYS caps BUY / STRONG BUY at WATCH,
     # in the live engine and in both backtest models. Event study: -7.3% abnormal return over 3 sessions (33 deals).
     SEC_OFFERING_GATE_ENABLED: bool = True
+
+    # Launch calendar (Launch Library 2, app/collectors/launch_provider.py): free, no key, 15 requests/hour per IP,
+    # one request per fetch. Adds the informational LAUNCH IN nD modifier and records date changes in
+    # launch_changes; it never changes the SMI or the band.
+    LAUNCH_CALENDAR_ENABLED: bool = True
+    LAUNCH_API_URL: str = "https://ll.thespacedevs.com/2.3.0"
+    LAUNCH_FETCH_INTERVAL_MINUTES: int = 30  # Runs closer together reuse the stored calendar
+    LAUNCH_LOOKBACK_DAYS: int = 7            # Past days included in the request, to record results
+    LAUNCH_WARNING_DAYS: int = 3             # Calendar days ahead that add the modifier (dated Go/TBC launches only)
+    LAUNCH_SLIP_NOTICE_DAYS: int = 5         # A detected slip is mentioned in the explanation for this many days
+    LAUNCH_STALE_HOURS: float = 24.0         # Rows not confirmed by a fetch within this time are not shown
 
     # Shadow social source (app/collectors/adanos_provider.py, app/scoring/social_shadow.py): daily X sentiment
     # aggregates from the Adanos free plan, stored in social_shadow_daily and measured only. Nothing in the SMI,
@@ -249,8 +276,12 @@ class Settings(BaseSettings):
     THRESHOLD_HOLD: float = 45.0          # SMI <= 45.0 leaves HOLD for CAUTION (-5 under 50.0)
     THRESHOLD_AVOID: float = 30.0         # SMI <= 30.0 (-20 under 50.0, mirror of BUY)
     THRESHOLD_STRONG_AVOID: float = 15.0  # SMI <= 15.0 (-35 under 50.0, mirror of STRONG BUY)
-    # Capital-preservation gate: risk_score below this caps STRONG BUY to BUY and adds the HIGH RISK modifier
+    # Capital-preservation gate: risk_score below this caps STRONG BUY to BUY (absolute risk)
     RISK_GATE_THRESHOLD: float = 35.0
+    # HIGH RISK modifier (2.2.7): 30-day volatility at or above this percentile of the ticker's own past year. The
+    # absolute risk_score flagged ASTS, RKLB, SATL and SPCE in ~97% of snapshots, so the label carried no information.
+    HIGH_RISK_VOL_PERCENTILE: float = 80.0
+    HIGH_RISK_MIN_HISTORY: int = 60  # 30-day volatility readings needed before the percentile is reported
     
     # Divergence Engine thresholds
     DIVERGENCE_EARLY_REVERSAL_DELTA: float = 15.0  # 24h probability change threshold (+/- 15 pp)

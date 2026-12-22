@@ -9,6 +9,10 @@ from app.collectors.sec_forms import (
 )
 
 
+# Pillars that carry sentiment/expectations; fundamentals and momentum only frame them (see smi.py weights)
+SENTIMENT_PILLARS = {"social", "news", "prediction"}
+
+
 def _filing_field(filing: Any, name: str) -> Any:
     return filing.get(name) if isinstance(filing, dict) else getattr(filing, name, None)
 
@@ -51,7 +55,10 @@ def generate_signal_and_explanation(
     momentum_score: Optional[float] = None,
     is_mom_comparable_1d: bool = True,
     days_to_earnings: Optional[int] = None,
-    recent_filings: Optional[List[Any]] = None
+    recent_filings: Optional[List[Any]] = None,
+    active_pillars: Optional[List[str]] = None,
+    launch_context: Optional[Dict[str, Any]] = None,
+    volatility_percentile: Optional[float] = None
 ) -> Dict[str, Any]:
     """
     Generates quantitative trading signal, multi-source divergence detection,
@@ -113,6 +120,7 @@ def generate_signal_and_explanation(
     has_any_data = any(x is not None for x in [smi, ssi, social_score, prediction_score, news_score, technical_score_raw, fundamental_score, indicators.get("price")])
     modifiers: List[str] = []
     is_overbought = False
+    unusual_volatility = False
 
     # 1. Base Signal Thresholds (Using SMI as the comprehensive index)
     if not has_any_data or (data_quality is not None and data_quality == 0.0):
@@ -188,11 +196,16 @@ def generate_signal_and_explanation(
 
         # Capital Preservation Gate 4: Elevated Volatility / Risk Governance (risk_score < RISK_GATE_THRESHOLD)
         # Size Down, Don't Veto: Cap STRONG BUY to BUY and flag for reduced position sizing (50%)
-        if risk_score is not None and risk_score < settings.RISK_GATE_THRESHOLD:
-            if base_signal == "STRONG BUY":
-                base_signal = "BUY"
-            if "HIGH RISK" not in modifiers:
-                modifiers.append("HIGH RISK")
+        absolute_risk = risk_score is not None and risk_score < settings.RISK_GATE_THRESHOLD
+        risk_gate_applied = absolute_risk and base_signal == "STRONG BUY"
+        if risk_gate_applied:
+            base_signal = "BUY"
+        # The label is relative to the ticker's own history (2.2.7); absolute risk only shows when it changed the
+        # band or when there is not enough history for the percentile
+        unusual_volatility = (volatility_percentile is not None
+                              and volatility_percentile >= settings.HIGH_RISK_VOL_PERCENTILE)
+        if unusual_volatility or risk_gate_applied or (absolute_risk and volatility_percentile is None):
+            modifiers.append("HIGH RISK")
 
         # Market Confirmation Gate: Non-operable without active market price (restricts BUY/STRONG BUY to WATCH)
         if market_status != "AVAILABLE" or price is None or price <= 0:
@@ -210,6 +223,17 @@ def generate_signal_and_explanation(
     earnings_soon = days_to_earnings is not None and 0 <= days_to_earnings <= settings.EARNINGS_WARNING_DAYS
     if earnings_soon and has_any_data:
         modifiers.append("EARNINGS TODAY" if days_to_earnings == 0 else f"EARNINGS IN {days_to_earnings}D")
+
+    # Informational only: a dated launch in the next days (Launch Library 2) never changes base_signal
+    next_launch = (launch_context or {}).get("upcoming")
+    if next_launch and has_any_data:
+        modifiers.append("LAUNCH TODAY" if next_launch["days"] == 0 else f"LAUNCH IN {next_launch['days']}D")
+
+    # Informational only: no sentiment pillar entered the SMI, so the band reflects slow data (quarterly fundamentals
+    # and technical context), not a reading of the narrative. None = the caller did not say which pillars were active.
+    no_sentiment = active_pillars is not None and has_any_data and not SENTIMENT_PILLARS.intersection(active_pillars)
+    if no_sentiment and "NO DATA" not in modifiers:
+        modifiers.append("NO SENTIMENT")
 
     signal_modifier = " | ".join(modifiers) if modifiers else None
     full_signal = f"{base_signal} ({signal_modifier})" if signal_modifier else base_signal
@@ -530,9 +554,24 @@ def generate_signal_and_explanation(
     if shelf_filings:
         reasons.append(f"! SEC {SEC_CATEGORY_LABELS[SHELF]}: {_summarize_filings(shelf_filings)}")
 
+    if unusual_volatility:
+        reasons.append(f"! Volatility is unusually high for this ticker: above {volatility_percentile:.0f}% of its own "
+                       "past-year readings")
+
+    if no_sentiment:
+        reasons.append("! No directional news, X or Polymarket data: the SMI only reflects fundamentals and momentum "
+                       "(does not change the signal)")
+
     if earnings_soon:
         when = "today" if days_to_earnings == 0 else f"in {days_to_earnings} day(s)"
         reasons.append(f"! Earnings report {when}: expect a volatility event (does not change the signal)")
+
+    if next_launch:
+        reasons.append(f"! Upcoming launch: {next_launch['name']}, {next_launch['when']} ({next_launch['status']}) "
+                       "(does not change the signal)")
+    for slip in ((launch_context or {}).get("slips") or [])[:2]:
+        reasons.append(f"! Launch slipped at least {slip['slip_days']:.0f} day(s): {slip['name']} "
+                       f"({slip['old']} -> {slip['new']}) (does not change the signal)")
 
     # Social Narrative reasons: SSI is centered on the ticker's own norm, so distance from 50 is the signal
     social_baseline = social_stats.get("social_baseline") if social_stats else None

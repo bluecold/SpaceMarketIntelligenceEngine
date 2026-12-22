@@ -128,6 +128,31 @@ def collect_social_shadow(force):
     asyncio.run(_run())
 
 
+@cli.command("collect-launches")
+@click.option("--force", is_flag=True, help="Fetch even if the calendar was refreshed minutes ago.")
+def collect_launches(force):
+    """Refresh the launch calendar (Launch Library 2, informational) and print it."""
+    from app.config import INITIAL_TICKERS
+    from app.database.repository import get_recent_launch_slips, get_upcoming_launches
+    from app.jobs.runner import ingest_launch_calendar
+
+    async def _run():
+        init_db()
+        db = SessionLocal()
+        try:
+            res = await ingest_launch_calendar(db, force=force)
+            click.echo(f"[SMIE] Launch calendar: {res['status']}"
+                       + (f" ({res['reason']})" if res.get("reason") else f", {res['launches']} launches, {res['changes']} change(s)"))
+            for cfg in INITIAL_TICKERS:
+                for r in get_upcoming_launches(db, cfg.symbol)[:5]:
+                    click.echo(f"  [{cfg.symbol}] {r.net:%Y-%m-%d %H:%M} UTC ({r.net_precision}, {r.status}) {r.name}")
+                for c in get_recent_launch_slips(db, cfg.symbol, days=30):
+                    click.echo(f"  [{cfg.symbol}] slipped {c.slip_days:.0f}+ days: {c.name} ({c.old_net:%Y-%m-%d} -> {c.new_net:%Y-%m-%d})")
+        finally:
+            db.close()
+    asyncio.run(_run())
+
+
 @cli.command("collect-news")
 def collect_news():
     """Collect news articles from Google News RSS."""

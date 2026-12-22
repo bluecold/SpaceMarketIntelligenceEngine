@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 from app.technical.indicators import calculate_technical_indicators
 from app.scoring.momentum import calculate_momentum_score
-from app.scoring.risk import calculate_risk_score
+from app.scoring.risk import calculate_risk_score, calculate_volatility_percentile
 from app.scoring.smi import calculate_smi
 from app.divergence.detector import detect_divergences
 
@@ -71,6 +71,12 @@ def test_momentum_and_risk_score_pure_parity():
         risk_hist = calculate_risk_score(ind_hist, raw_df=df, at_index=i)
         risk_live = calculate_risk_score(ind_live, raw_df=df.iloc[: i + 1])
         assert risk_hist == risk_live, f"Risk drift at index {i}: {risk_hist} != {risk_live}"
+
+    df = generate_synthetic_ohlcv(330)
+    for i in [60, 87, 88, 200, 329]:
+        hist = calculate_volatility_percentile(df, at_index=i)
+        assert hist == calculate_volatility_percentile(df.iloc[: i + 1])
+        assert (hist is None) == (i < 88)  # 60 readings of 29 returns need 89 closes
 
 
 def test_smi_and_divergence_parity_live_vs_backtest():

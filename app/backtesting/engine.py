@@ -634,7 +634,9 @@ def evaluate_backtest_dataset(
                     risk_score=risk,
                     is_mom_comparable_1d=smi_a_res.get("is_mom_comparable_1d", True),
                     social_stats={"total_posts": post_cnt} if post_cnt is not None else None,
-                    recent_filings=current.get("recent_filings")
+                    recent_filings=current.get("recent_filings"),
+                    active_pillars=smi_a_res.get("active_pillars"),
+                    volatility_percentile=current.get("volatility_percentile")
                 )
                 if smi_a is not None and smi_a >= buy_threshold and sig_a_res.get("base_signal") in ["BUY", "STRONG BUY"]:
                     signal_a = True
@@ -683,7 +685,9 @@ def evaluate_backtest_dataset(
                         risk_score=risk,
                         is_mom_comparable_1d=smi_b_res.get("is_mom_comparable_1d", True),
                         social_stats={"total_posts": post_cnt} if post_cnt is not None else None,
-                        recent_filings=current.get("recent_filings")
+                        recent_filings=current.get("recent_filings"),
+                        active_pillars=smi_b_res.get("active_pillars"),
+                        volatility_percentile=current.get("volatility_percentile")
                     )
                     if smi_b is not None and smi_b >= buy_threshold and sig_b_res.get("base_signal") in ["BUY", "STRONG BUY"]:
                         signal_b = True
@@ -979,6 +983,7 @@ def run_historical_backtest(
             "news_score": s.news_score,
             "momentum_score": s.momentum_score,
             "risk_score": s.risk_score,
+            "volatility_percentile": getattr(s, "volatility_percentile", None),
             "technical_score": s.technical_score,
             "fundamental_score": s.fundamental_score,
             "smi": s.smi if s.smi is not None else s.ssi,

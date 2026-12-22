@@ -250,7 +250,7 @@ class SSISnapshotModel(Base):
 
     signal = Column(String(100), nullable=False)       # Full signal e.g. "WATCH (OVEREXTENDED)"
     base_signal = Column(String(30), nullable=True, index=True) # Canonical enum e.g. "WATCH"
-    signal_modifier = Column(String(50), nullable=True) # Modifier e.g. "OVEREXTENDED"
+    signal_modifier = Column(String(120), nullable=True) # Modifier e.g. "OVEREXTENDED"
     confidence = Column(Float, nullable=False)        # 0 to 100 %
     data_completeness = Column(Float, nullable=False) # 0 to 100 %
     data_quality = Column(Float, default=100.0)       # 0 to 100 %
@@ -265,6 +265,7 @@ class SSISnapshotModel(Base):
     social_baseline = Column(Float, nullable=True)      # Ticker's trailing X polarity norm (0-100) subtracted from the SSI
     mention_volume_ratio = Column(Float, nullable=True) # Unique relevant posts vs the ticker's normal daily rate
     social_coverage_complete = Column(Boolean, nullable=True)  # False: X paging hit its cap/rate limit, window is partial
+    volatility_percentile = Column(Float, nullable=True)  # 30-day volatility vs the ticker's own past year (0-100)
     next_earnings_date = Column(String(10), nullable=True)  # YYYY-MM-DD known at snapshot time, to flag earnings days when measuring
     news_count = Column(Integer, nullable=True)       # News articles count
     prediction_count = Column(Integer, nullable=True) # Prediction markets count
@@ -354,6 +355,43 @@ class SecFilingModel(Base):
     url = Column(String(500), nullable=True)
     source = Column(String(20), default="LIVE", index=True)  # "LIVE", "MOCK"
     collected_at = Column(DateTime, default=utc_now)
+
+
+class LaunchModel(Base):
+    """Launch calendar (Launch Library 2), one row per ticker and launch with its latest known date. Informational only."""
+    __tablename__ = "launches"
+    __table_args__ = (UniqueConstraint("ticker", "launch_id", name="uq_launches_ticker_launch"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    ticker = Column(String(10), index=True, nullable=False)
+    launch_id = Column(String(40), index=True, nullable=False)
+    name = Column(String(300), nullable=False)
+    provider = Column(String(120), nullable=True)
+    vehicle = Column(String(120), nullable=True)
+    status = Column(String(30), nullable=True)           # LL2 abbreviation: Go, TBC, TBD, Success, Failure...
+    net = Column(DateTime, index=True, nullable=False)   # UTC; the end of the period for coarse precisions
+    net_precision = Column(String(30), nullable=True)
+    first_seen = Column(DateTime, default=utc_now)
+    last_seen = Column(DateTime, default=utc_now, index=True)
+
+
+class LaunchChangeModel(Base):
+    """Every change of date, precision or status of a stored launch. LL2 only serves the current date, so this
+    history starts with the first fetch and cannot be rebuilt later."""
+    __tablename__ = "launch_changes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    ticker = Column(String(10), index=True, nullable=False)
+    launch_id = Column(String(40), index=True, nullable=False)
+    name = Column(String(300), nullable=False)
+    old_net = Column(DateTime, nullable=False)
+    new_net = Column(DateTime, nullable=False)
+    old_precision = Column(String(30), nullable=True)
+    new_precision = Column(String(30), nullable=True)
+    old_status = Column(String(30), nullable=True)
+    new_status = Column(String(30), nullable=True)
+    slip_days = Column(Float, nullable=True)             # Set only for a certain slip of a day or more
+    detected_at = Column(DateTime, default=utc_now, index=True)
 
 
 class SourceCheckModel(Base):

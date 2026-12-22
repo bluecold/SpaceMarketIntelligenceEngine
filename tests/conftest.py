@@ -22,6 +22,7 @@ settings.X_PROVIDER = "mock"
 settings.NEWS_PROVIDER = "mock"
 settings.POLYMARKET_PROVIDER = "mock"
 settings.SEC_PROVIDER = "mock"
+settings.LAUNCH_CALENDAR_ENABLED = False  # No mock provider: tests inject their own
 settings.ENABLE_SCHEDULER = False
 
 # 3. Explicitly rebind database engine to dedicated test DB
