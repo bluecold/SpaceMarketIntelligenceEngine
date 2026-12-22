@@ -131,6 +131,38 @@ def get_us_market_early_closes(year: int) -> Set[date]:
     return early_closes
 
 
+def is_us_trading_day(d: date) -> bool:
+    """True for weekdays that are not official NYSE/NASDAQ full-day holidays."""
+    return d.weekday() < 5 and d not in get_us_market_holidays(d.year)
+
+
+def trading_days_after(start: date, end: date) -> int:
+    """Number of US trading days in (start, end]: 0 when end is start or only non-trading days follow."""
+    count = 0
+    d = start + timedelta(days=1)
+    while d <= end:
+        if is_us_trading_day(d):
+            count += 1
+        d += timedelta(days=1)
+    return count
+
+
+def is_candle_stale(obs_dt: Optional[datetime], now: datetime) -> bool:
+    """
+    Whether the latest daily candle (naive UTC observed_at) is behind the market at naive UTC `now`.
+
+    Counts trading days, which skip weekends and NYSE holidays, so a Wednesday candle read on
+    Black Friday before the open stays fresh (Thanksgiving had no session). Stale if:
+    1. 3 or more trading days behind (e.g. Monday candle queried on Thursday)
+    2. 2 trading days behind and past 14:00 UTC (regular trading open) or age > 48h
+    """
+    if obs_dt is None:
+        return True
+    b_days = trading_days_after(obs_dt.date(), now.date())
+    age_hours = (now - obs_dt).total_seconds() / 3600.0
+    return b_days >= 3 or (b_days >= 2 and (now.hour >= 14 or age_hours > 48.0))
+
+
 def determine_market_session(dt: Optional[datetime] = None) -> str:
     """
     Determines US Equity market session status (NYSE/NASDAQ):
@@ -214,21 +246,7 @@ def _fetch_market_data_sync(ticker: str) -> MarketData:
 
         # Check freshness of the latest candle against query timestamp and trading sessions (R2-07 audit fix)
         candle_age_hours = (now - obs_dt).total_seconds() / 3600.0 if obs_dt else 999.0
-        is_stale_candle = False
-        if obs_dt is not None:
-            try:
-                b_days = len(pd.bdate_range(start=obs_dt.date(), end=now.date())) - 1
-            except Exception:
-                b_days = int(candle_age_hours // 24)
-
-            # Stale if:
-            # 1. 3 or more business days behind (e.g. Monday candle queried on Thursday)
-            # 2. 2 business days behind and past 14:00 UTC (regular trading open) or age > 48h
-            # 3. Absolute age > 84 hours (accommodating normal 3-day holiday weekends)
-            if b_days >= 3 or (b_days >= 2 and (now.hour >= 14 or candle_age_hours > 48.0)) or candle_age_hours > 84.0:
-                is_stale_candle = True
-        else:
-            is_stale_candle = True
+        is_stale_candle = is_candle_stale(obs_dt, now)
 
         if pd.isna(latest_price) or latest_price <= 0 or is_stale_candle:
             status_val = "STALE" if is_stale_candle else "DATA_UNAVAILABLE"

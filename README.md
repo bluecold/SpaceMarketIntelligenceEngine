@@ -75,7 +75,7 @@ SMIE detecta **sentimiento que puede anticipar subas o bajas** en acciones del s
 - **`Timing-Safe API Security, Atomic DB Lock & Heartbeat Worker`:** Mitigación de timing attacks con `secrets.compare_digest`, exclusión concurrente garantizada a nivel de base de datos con índice único parcial `uq_job_runs_single_running`, retorno atómico HTTP 409 Conflict y worker de heartbeat en segundo plano cada 30s.
 - **`Episode-Based Desktop Notifications`:** Notificaciones de escritorio en tiempo real (Windows Toast) con arranque en frío silencioso, claves por episodio (`{alert_id}@{opened_at}`) que permiten alertar oportunamente sobre reaperturas sin duplicados intermedios.
 - **`Intraday Reversals & Technical Alerts Engine`:** Monitoreo intradiario cuantitativo de agotamiento y rechazo de precios respecto a los máximos de la sesión (`intraday_reversal_pct` y `range_location`). Alerta temprana `INTRADAY_BEARISH_DIVERGENCE` ("Fade the Open / Sell the News") cuando la euforia matutina o catalizadores constructivos son contrarrestados por venta institucional agresiva ($\le -4.0\%$ del máximo con volumen $\ge 1.15\times$). Nueva categoría de alertas de escritorio y radar (`TECHNICAL`): `INTRADAY_REVERSAL_EXHAUSTION`, `RSI_OVERBOUGHT` ($\ge 75$), `RSI_OVERSOLD` ($\le 30$), `EMA200_BREAKDOWN` y `BOLLINGER_LOWER_BREACH`, con pestaña dedicada "📈 Técnicas" en la interfaz.
-- **`479 Tests Automatizados`:** Cobertura exhaustiva de integridad, seguridad, paridad de estrategias, inferencia local FinBERT, no-anticipación temporal, desambiguación semántica, alertas técnicas, detección de ampliaciones de capital, ventana de resultados, ciclo de vida de contratos Polymarket, frescura de las fuentes, errores de fuentes clasificados, aprobaciones regulatorias, veredictos de IC por pilar, liquidación empírica de señales y superposiciones de gráficos de velas, calendario de lanzamientos, volatilidad relativa y reintentos de noticias (100% PASS).
+- **`480 Tests Automatizados`:** Cobertura exhaustiva de integridad, seguridad, paridad de estrategias, inferencia local FinBERT, no-anticipación temporal, desambiguación semántica, alertas técnicas, detección de ampliaciones de capital, ventana de resultados, ciclo de vida de contratos Polymarket, frescura de las fuentes, errores de fuentes clasificados, aprobaciones regulatorias, veredictos de IC por pilar, liquidación empírica de señales y superposiciones de gráficos de velas, calendario de lanzamientos, volatilidad relativa y reintentos de noticias (100% PASS).
 
 ---
 
@@ -92,6 +92,8 @@ cd frontend && npm install && npm run build && cd ..
 python -m app.main
 ```
 Abre tu navegador en: **`http://localhost:8000`**
+
+En Windows también puedes hacer doble clic en `start_app.bat`: inicia el servidor y abre el navegador (requiere haber hecho antes la instalación del paso 1).
 
 Para que el pipeline corra solo cada hora mientras el servidor está activo, define `ENABLE_SCHEDULER=True` en `.env` (`JOB_INTERVAL_MINUTES=60` por defecto). Una cadencia fija mantiene completa la cobertura de X y hace comparables los snapshots.
 

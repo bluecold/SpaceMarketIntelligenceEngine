@@ -654,3 +654,27 @@ def test_sec_offering_gate_parity_live_vs_backtest():
     other = snaps()
     attach_recent_filings(other, [{**offering, "category": "UNREGISTERED_SALE", "form": "8-K"}])
     assert evaluate_backtest_dataset(other, holding_period_days=3)["model_b_multisource"]["metrics"]["total_trades"] == 1
+
+
+def test_candle_staleness_counts_trading_days_not_weekdays():
+    """A NYSE holiday is not a missed session: the pre-Thanksgiving candle stays fresh on Black Friday."""
+    from datetime import datetime
+    from app.collectors.market_provider import is_candle_stale, trading_days_after
+
+    wed_candle = datetime(2026, 11, 25, 5, 0)  # yfinance daily candle, midnight ET as naive UTC
+    # Thanksgiving (Thu 26/11) has no session: Black Friday pre-open, 57h later, is fresh
+    assert trading_days_after(wed_candle.date(), datetime(2026, 11, 27).date()) == 1
+    assert not is_candle_stale(wed_candle, datetime(2026, 11, 27, 13, 51))
+    # Monday after: Friday's session was missed
+    assert is_candle_stale(wed_candle, datetime(2026, 11, 30, 15, 0))
+
+    # Ordinary week: Wednesday candle on Friday morning means Thursday is missing
+    ordinary_wed = datetime(2026, 11, 18, 5, 0)
+    assert is_candle_stale(ordinary_wed, datetime(2026, 11, 20, 13, 51))
+
+    # Regular weekend and 3-day weekends before Monday/Tuesday open are fresh
+    assert not is_candle_stale(datetime(2026, 11, 20, 5, 0), datetime(2026, 11, 23, 13, 0))
+    assert not is_candle_stale(datetime(2026, 1, 16, 5, 0), datetime(2026, 1, 20, 13, 0))  # MLK Monday
+    assert not is_candle_stale(datetime(2026, 4, 2, 4, 0), datetime(2026, 4, 6, 13, 0))    # Good Friday
+
+    assert is_candle_stale(None, datetime(2026, 11, 27, 13, 51))
