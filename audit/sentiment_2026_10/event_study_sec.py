@@ -47,14 +47,15 @@ CATEGORIES = ("OFFERING", "SHELF", "UNREGISTERED_SALE", "RESALE")
 def load_filings_db() -> List[dict]:
     con = connect_readonly()
     try:
-        rows = con.execute("SELECT ticker, form, items, category, filed_date, accepted_at FROM sec_filings "
+        rows = con.execute("SELECT ticker, form, items, category, filed_date, accepted_at, accession_number FROM sec_filings "
                            "WHERE source = 'LIVE' OR source IS NULL").fetchall()
     finally:
         con.close()
     out = []
-    for t, form, items, cat, filed, acc in rows:
+    for t, form, items, cat, filed, acc, accession in rows:
         ts = pd.Timestamp(acc).to_pydatetime() if acc else pd.Timestamp(filed + " 21:00").to_pydatetime()
-        out.append({"ticker": t, "form": form, "items": items, "category": cat, "accepted_at": ts})
+        out.append({"ticker": t, "form": form, "items": items, "category": cat, "accepted_at": ts,
+                    "accession": accession})
     return out
 
 
@@ -73,7 +74,7 @@ def load_filings_edgar() -> List[dict]:
             for f in res.filings or []:
                 ts = f.accepted_at or pd.Timestamp(f.filed_date + " 21:00").to_pydatetime()
                 out.append({"ticker": f.ticker, "form": f.form, "items": f.items, "category": f.category,
-                            "accepted_at": ts})
+                            "accepted_at": ts, "accession": f.accession_number})
         return out
     return asyncio.run(_all())
 
@@ -106,7 +107,7 @@ def episodes(filings: List[dict], closes: Dict[str, pd.Series], category: str) -
         ct = session_close_times(s.index)
         pts = sorted((f for f in filings if f["ticker"] == tk and f["category"] == category),
                      key=lambda f: f["accepted_at"])
-        last_pos = None
+        last_pos, members = None, []
         for f in pts:
             acc = f["accepted_at"]
             if acc.tzinfo is not None:
@@ -114,12 +115,13 @@ def episodes(filings: List[dict], closes: Dict[str, pd.Series], category: str) -
             p = day_zero(ct, acc)
             raw_pos = int(np.searchsorted(ct, np.datetime64(acc, "us"), side="right"))
             if last_pos is not None and raw_pos - last_pos < EPISODE_GAP:
+                members.append(f.get("accession"))  # same deal: recorded on the episode already open
                 continue
-            last_pos = raw_pos
+            last_pos, members = raw_pos, [f.get("accession")]
             if p is None:
                 continue  # no close before it (IPO) or after it (too recent)
             out.append({"ticker": tk, "pos": p, "date": s.index[p].date().isoformat(), "form": f["form"],
-                        "accepted_at": acc.isoformat()})
+                        "accepted_at": acc.isoformat(), "accessions": members})
     return out
 
 

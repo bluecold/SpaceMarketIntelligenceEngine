@@ -1014,7 +1014,7 @@ async def _run_full_pipeline_internal(existing_job_id: Optional[int] = None) -> 
                 # Source freshness: a provider that answers but brings nothing new raises a SYSTEM alert,
                 # which resolves on the first run where every source is fresh again (DB-only, no network)
                 try:
-                    freshness_alert = build_freshness_alert(ticker, ticker_source_checks(db, ticker))
+                    freshness_alert = build_freshness_alert(ticker, ticker_source_checks(db, ticker, fundamentals=fund_raw))
                     if freshness_alert:
                         freshness_alert["data_source"] = overall_data_src
                         alerts_to_save.append(freshness_alert)

@@ -9,11 +9,15 @@ measures how old the newest item of a source was at a reference time:
 - in /api/health it is the end of the last successful run, so a scheduler that simply has not run yet
   shows up as a pipeline problem, not as every source going stale at once.
 
-Statuses: ok, stale, no_data (live provider but no live rows at all), mock / disabled (not checked),
+Fundamentals are quarterly, so their age says nothing; what is checked is that the statements still carry every
+field the score needs (Yahoo renamed the revenue row in December 2026 and 35% of the score vanished silently).
+
+Statuses: ok, stale, incomplete (some fields missing), no_data (live provider but no live rows at all), mock / disabled (not checked),
 manual (pipeline check with the scheduler off).
 """
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -24,12 +28,13 @@ from app.collectors.market_provider import _EASTERN_TZ, get_us_market_holidays
 from app.config import INITIAL_TICKERS, settings, x_collection_off
 from app.database.models import (
     JobRunModel, MarketSnapshotModel, NewsItemModel, PredictionMarketModel,
-    PredictionMarketSnapshotModel, SocialPostModel, SourceCheckModel,
+    PredictionMarketSnapshotModel, SocialPostModel, SourceCheckModel, SSISnapshotModel,
 )
 
 OK, STALE, NO_DATA, MOCK, DISABLED, MANUAL = "ok", "stale", "no_data", "mock", "disabled", "manual"
 NOT_APPLICABLE = "not_applicable"
-PROBLEM_STATUSES = {STALE, NO_DATA}
+INCOMPLETE = "incomplete"
+PROBLEM_STATUSES = {STALE, NO_DATA, INCOMPLETE}
 SESSION_OPEN = time(9, 30)
 
 
@@ -164,6 +169,35 @@ def check_sec(db: Session, ticker: str, ref: datetime) -> Dict[str, Any]:
     return out
 
 
+# Inputs of calculate_fundamental_score. total_debt is left out: a debt-free company may not report the row
+FUNDAMENTAL_FIELDS = {"total_cash": "cash", "free_cashflow": "free cash flow", "revenue_growth": "revenue growth",
+                      "gross_margins": "gross margin"}
+
+
+def fundamentals_status(fund: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Completeness of one fundamentals payload. None means there is nothing to judge."""
+    if not isinstance(fund, dict):
+        return {"status": NOT_APPLICABLE, "detail": "no fundamentals payload"}
+    missing = [label for key, label in FUNDAMENTAL_FIELDS.items() if fund.get(key) is None]
+    if not missing:
+        return {"status": OK, "missing": [], "detail": "all scored fields present"}
+    if len(missing) == len(FUNDAMENTAL_FIELDS):
+        return {"status": NO_DATA, "missing": missing, "detail": "no financial statements returned"}
+    return {"status": INCOMPLETE, "missing": missing, "detail": f"statements without {', '.join(missing)}"}
+
+
+def check_fundamentals(db: Session, ticker: str, ref: datetime) -> Dict[str, Any]:
+    """Payload stored with the latest snapshot."""
+    row = (db.query(SSISnapshotModel.fundamentals_data)
+           .filter(SSISnapshotModel.ticker == ticker, SSISnapshotModel.timestamp <= ref)
+           .order_by(SSISnapshotModel.timestamp.desc())
+           .first())
+    try:
+        return fundamentals_status(json.loads(row[0]) if row and row[0] else None)
+    except ValueError:
+        return {"status": NO_DATA, "detail": "unreadable fundamentals payload"}
+
+
 def check_pipeline(db: Session, now: datetime) -> Dict[str, Any]:
     last = (db.query(JobRunModel)
             .filter(JobRunModel.status == "SUCCESS", JobRunModel.finished_at.isnot(None))
@@ -186,10 +220,13 @@ def check_pipeline(db: Session, now: datetime) -> Dict[str, Any]:
 # --- Alerts and report ------------------------------------------------------------------------------
 
 SOURCE_LABELS = {"social": "X", "news": "News (all tickers)", "polymarket": "Polymarket", "market": "Price feed",
-                 "sec": "SEC EDGAR"}
+                 "sec": "SEC EDGAR", "fundamentals": "Fundamentals"}
 
 
-def ticker_source_checks(db: Session, ticker: str, ref: Optional[datetime] = None) -> Dict[str, Dict[str, Any]]:
+def ticker_source_checks(db: Session, ticker: str, ref: Optional[datetime] = None,
+                         fundamentals: Optional[Dict[str, Any]] = None) -> Dict[str, Dict[str, Any]]:
+    """`fundamentals` is the payload just fetched by the pipeline, whose snapshot is not stored yet; without it
+    the latest stored snapshot is used."""
     ref = _naive_utc(ref) or datetime.now(timezone.utc).replace(tzinfo=None)
     return {
         "social": check_social(db, ticker, ref),
@@ -197,6 +234,8 @@ def ticker_source_checks(db: Session, ticker: str, ref: Optional[datetime] = Non
         "polymarket": check_polymarket(db, ref),
         "market": check_market(db, ticker, ref),
         "sec": check_sec(db, ticker, ref),
+        "fundamentals": (fundamentals_status(fundamentals) if fundamentals is not None
+                         else check_fundamentals(db, ticker, ref)),
     }
 
 
@@ -211,7 +250,7 @@ def build_freshness_alert(ticker: str, checks: Dict[str, Dict[str, Any]]) -> Opt
         "type": "SOURCE_STALE",
         "category": "SYSTEM",
         "level": "WARNING",
-        "message": f"📡 {ticker.upper()}: source not delivering new data. " + "; ".join(parts),
+        "message": f"📡 {ticker.upper()}: source not delivering new or complete data. " + "; ".join(parts),
     }
 
 
@@ -230,6 +269,7 @@ def evaluate_data_freshness(db: Session, now: Optional[datetime] = None) -> Dict
         "social": {tk: c["social"] for tk, c in per_ticker.items()},
         "market": {tk: c["market"] for tk, c in per_ticker.items()},
         "sec": {tk: c["sec"] for tk, c in per_ticker.items()},
+        "fundamentals": {tk: c["fundamentals"] for tk, c in per_ticker.items()},
     }
     problems: List[str] = []
     if pipeline["status"] in PROBLEM_STATUSES:
@@ -237,7 +277,7 @@ def evaluate_data_freshness(db: Session, now: Optional[datetime] = None) -> Dict
     for key in ("news", "polymarket"):
         if report[key].get("status") in PROBLEM_STATUSES:
             problems.append(key)
-    for key in ("social", "market", "sec"):
+    for key in ("social", "market", "sec", "fundamentals"):
         problems += [f"{key}:{tk}" for tk, c in report[key].items() if c.get("status") in PROBLEM_STATUSES]
     report["status"] = "stale" if problems else "ok"
     report["problems"] = problems

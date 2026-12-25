@@ -59,3 +59,25 @@ def test_bootstrap_ci_brackets_the_mean():
     x = np.array([-0.1, -0.05, -0.2, 0.02, -0.08, -0.12])
     lo, hi = es.bootstrap_ci(x)
     assert lo < x.mean() < hi
+
+
+def test_offering_type_groups_and_decision():
+    from audit.sentiment_2026_10 import event_study_offering_type as ot
+    labels = {"a": "ATM", "u": "UNDERWRITTEN", "p": "STOCK_PAYMENT"}
+    assert ot.episode_group(["a", "u"], labels) == "PLACEMENT"
+    assert ot.episode_group(["a", "p"], labels) == "ATM"
+    assert ot.episode_group(["p"], labels) == "STOCK_PAYMENT"
+    assert ot.episode_group(["a", "new"], labels) is None
+    assert ot.decision("NOT_SIGNIFICANT", (0.01, 0.1)) == "EXEMPT_ATM"
+    assert ot.decision("NOT_SIGNIFICANT", (-0.01, 0.1)) == "KEEP_GATE"
+    assert ot.decision("INSUFFICIENT_DATA", (0.01, 0.1)) == "KEEP_GATE"
+    assert ot.decision("SUPPORTS_GATE", (0.01, 0.1)) == "KEEP_GATE"
+    assert set(ot.load_labels().values()) == {"ATM", "UNDERWRITTEN", "REGISTERED_DIRECT", "STOCK_PAYMENT"}
+
+
+def test_episode_records_every_filing_of_the_deal():
+    f = lambda d, a: {"ticker": "AAA", "form": "424B5", "items": None, "category": "OFFERING", "accepted_at": d,
+                      "accession": a}
+    eps = es.episodes([f(datetime(2026, 3, 16, 21, 30), "1"), f(datetime(2026, 3, 17, 12, 0), "2"),
+                       f(datetime(2026, 4, 1, 15, 0), "3")], _closes(), "OFFERING")
+    assert [e["accessions"] for e in eps] == [["1", "2"], ["3"]]

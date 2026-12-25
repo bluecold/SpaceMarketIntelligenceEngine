@@ -312,6 +312,22 @@ def _fetch_next_earnings_sync(ticker_up: str) -> Optional[str]:
         return None
 
 
+# Yahoo stopped serving 'Total Revenue' between 4 and 9/12/2026; 'Operating Revenue' carries the same figure
+_REVENUE_ROWS = ("Total Revenue", "Operating Revenue")
+
+
+def _revenue_series(statement: Optional[pd.DataFrame]) -> Optional[pd.Series]:
+    """Revenue row of an income statement: the first known name that has a value for the latest period."""
+    if statement is None or statement.empty:
+        return None
+    for name in _REVENUE_ROWS:
+        if name in statement.index:
+            row = statement.loc[name]
+            if len(row) > 0 and not pd.isna(row.iloc[0]):
+                return row
+    return None
+
+
 def _fetch_fundamentals_sync(ticker_up: str) -> dict:
     """Synchronous worker function executed in a separate thread."""
     result = {
@@ -482,7 +498,7 @@ def _fetch_fundamentals_sync(ticker_up: str) -> dict:
                     is_quarterly_fin = False
 
             if fin is not None and not fin.empty:
-                rev_series = fin.loc['Total Revenue'] if 'Total Revenue' in fin.index else None
+                rev_series = _revenue_series(fin)
                 gp_series = fin.loc['Gross Profit'] if 'Gross Profit' in fin.index else None
                 op_series = fin.loc['Operating Income'] if 'Operating Income' in fin.index else None
 
@@ -509,8 +525,9 @@ def _fetch_fundamentals_sync(ticker_up: str) -> dict:
                             else:
                                 # If quarterly financials have < 5 quarters, fallback to annual financials for YoY
                                 ann_fin = getattr(ticker_obj, "financials", None)
-                                if ann_fin is not None and not ann_fin.empty and 'Total Revenue' in ann_fin.index:
-                                    ann_rev_series = ann_fin.loc['Total Revenue'].dropna()
+                                ann_rev_series = _revenue_series(ann_fin)
+                                if ann_rev_series is not None:
+                                    ann_rev_series = ann_rev_series.dropna()
                                     if len(ann_rev_series) >= 2 and ann_rev_series.iloc[1] > 0:
                                         result["revenue_growth"] = float((ann_rev_series.iloc[0] - ann_rev_series.iloc[1]) / ann_rev_series.iloc[1])
                         else:
