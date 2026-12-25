@@ -198,6 +198,18 @@ def determine_market_session(dt: Optional[datetime] = None) -> str:
     return "CLOSED"
 
 
+def _drop_trailing_empty_candles(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Cut the newest candles that carry no close. After the session Yahoo sometimes serves the day with volume but
+    empty prices for a while; the last priced candle is then the real latest one, and its date still goes through
+    the staleness checks. Gaps inside the history are left alone.
+    """
+    if df.empty or 'Close' not in df.columns:
+        return df
+    last_priced = df['Close'].last_valid_index()
+    return df.iloc[0:0] if last_priced is None else df.loc[:last_priced]
+
+
 def _fetch_market_data_sync(ticker: str) -> MarketData:
     """Synchronous worker function executed in a separate thread."""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -206,8 +218,12 @@ def _fetch_market_data_sync(ticker: str) -> MarketData:
         cfg = next((t for t in INITIAL_TICKERS if t.symbol == ticker), None)
         provider_symbol = (cfg.market_symbol or ticker) if cfg else ticker
         ticker_obj = yf.Ticker(provider_symbol)
-        df = ticker_obj.history(period="1y", interval="1d")
-        
+        raw = ticker_obj.history(period="1y", interval="1d")
+        df = _drop_trailing_empty_candles(raw)
+        if 0 < len(df) < len(raw):
+            logger.warning(f"{ticker}: Yahoo sent {len(raw) - len(df)} latest candle(s) without prices; "
+                           f"using the last priced one ({str(df.index[-1])[:10]}).")
+
         if df.empty or len(df) < 5 or 'Close' not in df.columns:
             logger.warning(f"Market data for {ticker} unavailable or insufficient history.")
             return MarketData(
